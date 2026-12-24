@@ -114,7 +114,11 @@ jobs:
           emulator-boot-timeout: 900
           emulator-options: '-no-window -gpu software -no-snapshot -noaudio -no-boot-anim -accel on -camera-back none -camera-front none'
           disable-animations: true
-          script: cd source && ./gradlew --no-daemon :app:connectedDebugAndroidTest
+          script: >-
+            cd source && { rc=0;
+            ./gradlew --no-daemon :app:connectedDebugAndroidTest || rc=$?;
+            adb logcat -d -v threadtime -s CUT_SR:I CUT_EXPORT:I '*:S' || true;
+            exit "$rc"; }
       - name: Package verified test build
         run: |
           mkdir -p deliverables
