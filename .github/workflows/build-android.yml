@@ -31,6 +31,37 @@ jobs:
           echo '498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17  gradle/wrapper/gradle-wrapper.jar' | sha256sum -c -
           test -r "$ANDROID_HOME/platforms/android-35/android.jar"
           test -x "$ANDROID_HOME/build-tools/34.0.0/apksigner"
+      - name: Reclaim space on the disposable GitHub-hosted runner
+        run: |
+          set -euo pipefail
+          # Never perform hosted image pruning on a personal machine or self-hosted runner.
+          test "${GITHUB_ACTIONS:-false}" = true
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          df -h .
+          # Toolchains unrelated to Java/Android, NDK 28, Python 3.12, FFmpeg, or Node actions.
+          for dir in /usr/share/dotnet /usr/local/.ghcup /opt/ghc /usr/share/swift /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/miniconda; do
+            if test -d "$dir"; then
+              sudo du -sh "$dir"
+              sudo rm -rf -- "$dir"
+            fi
+          done
+          # Keep the exact native SDK used by Gradle. Do not remove Android platforms,
+          # build-tools, emulator, cmdline-tools, Gradle repositories, APKs or model inputs.
+          sdk="$(realpath -e "$ANDROID_HOME")"
+          case "$sdk" in
+            /usr/local/lib/android/sdk|/opt/android-sdk)
+              for dir in "$sdk"/ndk/*; do
+                test -d "$dir" || continue
+                version="${dir##*/}"
+                if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && test "$version" != 28.2.13676358; then
+                  sudo du -sh "$dir"
+                  sudo rm -rf -- "$dir"
+                fi
+              done
+              ;;
+            *) echo "Unrecognized SDK root; preserving all Android SDK installations." ;;
+          esac
+          df -h .
       - name: Prepare pinned CPU models, SDK/NDK and native notices (build time only)
         run: |
           set -euo pipefail
@@ -47,6 +78,19 @@ jobs:
         run: |
           if ! command -v ffmpeg >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ffmpeg; fi
           bash scripts/host-smoke.sh
+      - name: Verify emulator disk capacity before installing API 30
+        run: |
+          set -euo pipefail
+          # Both application and test package must already exist; they remain untouched.
+          test -s app/build/outputs/apk/debug/app-debug.apk
+          test -s app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          # Check the volume on which the AVD will be created, not an unrelated mount.
+          df -h "$HOME" "$ANDROID_HOME" .
+          free_kib="$(df -Pk "$HOME" | awk 'NR==2{print $4}')"
+          sdk_free="$(df -Pk "$ANDROID_HOME" | awk 'NR==2{print $4}')"
+          test "$free_kib" -ge $((12 * 1024 * 1024)) || { echo "Insufficient AVD space after reclaiming hosted image tools: ${free_kib} KiB."; exit 1; }
+          # API 30 system image / emulator need additional space if SDK lives on another volume.
+          test "$sdk_free" -ge $((4 * 1024 * 1024)) || { echo "Insufficient SDK space: ${sdk_free} KiB."; exit 1; }
       - name: Enable and verify KVM on the ephemeral runner
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
